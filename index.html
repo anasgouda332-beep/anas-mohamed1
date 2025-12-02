@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>مخطط أراضي – 405 قطعة</title>
+
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium/Cesium.js"></script>
+    <link
+      rel="stylesheet"
+      href="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium/Widgets/widgets.css"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
+
+    <style>
+      html,
+      body,
+      #cesiumContainer {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #000;
+        font-family: "Tajawal", sans-serif;
+      }
+
+      #searchBox {
+        position: absolute;
+        top: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 450px;
+        z-index: 9999;
+        background: rgba(0, 0, 0, 0.9);
+        border-radius: 50px;
+        padding: 16px 30px;
+        box-shadow: 0 0 40px rgba(0, 255, 150, 0.6);
+        border: 3px solid #00ff85;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+      }
+      #searchInput {
+        background: transparent;
+        border: none;
+        outline: none;
+        color: white;
+        font-size: 32px;
+        width: 100%;
+      }
+      #searchInput::placeholder {
+        color: #00ff85;
+      }
+
+      #centerOverlay {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%) scale(0.8);
+        text-align: center;
+        color: white;
+        pointer-events: none;
+        opacity: 0;
+        z-index: 9999;
+        transition: all 0.8s ease;
+      }
+      #centerOverlay.show {
+        opacity: 1;
+        transform: translate(-50%, -50%) scale(1);
+      }
+      #centerOverlay .big {
+        font-size: 180px;
+        font-weight: 900;
+        background: linear-gradient(135deg, #00ff85, #00ffff);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        letter-spacing: -12px;
+      }
+      #centerOverlay .unit {
+        font-size: 60px;
+        margin-top: 20px;
+      }
+      #centerOverlay .name {
+        font-size: 45px;
+        margin-top: 25px;
+      }
+      #centerOverlay .status {
+        font-size: 70px;
+        margin-top: 35px;
+        font-weight: 900;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="cesiumContainer"></div>
+
+    <div id="searchBox">
+      <span style="font-size: 40px">🔍</span>
+      <input
+        type="text"
+        id="searchInput"
+        placeholder="رقم القطعة... مثال: ٢٠٠"
+      />
+    </div>
+
+    <div id="centerOverlay">
+      <div class="big" id="centerBig">٠٠٠</div>
+      <div class="unit" id="centerUnit">متر مربع</div>
+      <div class="name" id="centerName">قطعة رقم ٠٠٠</div>
+      <div class="status" id="centerStatus">متاح</div>
+    </div>
+
+    <script>
+      Cesium.Ion.defaultAccessToken =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJkNDRlZjBjYy03ZGQxLTQwZDMtYjkxMC05NGQ2ZjdmMTMzODkiLCJpZCI6MzY1MDc5LCJpYXQiOjE3NjQ0MzQyMjF9.ena6OQXg4tPSBCcQVse3qDeBSiXTD52VNjWOAZ0oP5c";
+
+      const viewer = new Cesium.Viewer("cesiumContainer", {
+        terrain: Cesium.Terrain.fromWorldTerrain(),
+        baseLayerPicker: false,
+        animation: false,
+        timeline: false,
+        fullscreenButton: false,
+        geocoder: false,
+        homeButton: false,
+        sceneModePicker: false,
+        navigationHelpButton: false,
+        infoBox: false,
+        selectionIndicator: false,
+        shadows: false,
+        skyBox: false,
+        skyAtmosphere: false,
+      });
+
+      viewer.scene.fog.enabled = false;
+      viewer.scene.backgroundColor = Cesium.Color.BLACK;
+
+      const overlay = document.getElementById("centerOverlay");
+      const bigNum = document.getElementById("centerBig");
+      const bigUnit = document.getElementById("centerUnit");
+      const bigName = document.getElementById("centerName");
+      const bigStatus = document.getElementById("centerStatus");
+      const searchInput = document.getElementById("searchInput");
+
+      let allEntities = [];
+
+      function toArabic(str) {
+        return str.toString().replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[d]);
+      }
+      function arToEn(str) {
+        return str.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
+      }
+
+      function isSold(color) {
+        const c = color.toLowerCase();
+        if (c.includes("ffff") || c.includes("fff") || c.includes("ffeb3b"))
+          return false;
+        return true;
+      }
+
+      async function loadBlocks() {
+        const ds = await Cesium.GeoJsonDataSource.load("land.json", {
+          clampToGround: true,
+        });
+        viewer.dataSources.add(ds);
+
+        ds.entities.values.forEach((entity) => {
+          if (!entity.polygon) return;
+
+          const pos = entity.polygon.hierarchy.getValue().positions;
+          const center = Cesium.BoundingSphere.fromPoints(pos).center;
+
+          const coords = pos.map((p) => {
+            const c = Cesium.Cartographic.fromCartesian(p);
+            return [
+              Cesium.Math.toDegrees(c.longitude),
+              Cesium.Math.toDegrees(c.latitude),
+            ];
+          });
+          coords.push(coords[0]);
+          let area = Math.round(turf.area(turf.polygon([coords])));
+
+          let num = entity.properties.name || entity.properties.id || "0";
+          num = num.toString();
+
+          let originalColor = entity.properties.fill || "";
+          const sold = isSold(originalColor);
+
+          const status = sold ? "مباع" : "متاح";
+          const statusColor = sold ? "#ff0033" : "#00ff85";
+
+          entity.polygon.material =
+            Cesium.Color.fromCssColorString(statusColor).withAlpha(0.35);
+          entity.polygon.outline = true;
+          entity.polygon.outlineColor =
+            Cesium.Color.fromCssColorString(statusColor);
+          entity.polygon.outlineWidth = 4;
+
+          entity.billboard = {
+            image: makeBox(num, area, status, statusColor),
+            position: center,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+            horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+            scale: 1.8,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            show: false,
+          };
+
+          entity._num = num;
+          entity._area = area;
+          entity._status = status;
+          entity._center = center;
+
+          allEntities.push(entity);
+        });
+
+        viewer.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(49.97, 26.36, 800),
+          duration: 1.5,
+        });
+      }
+      loadBlocks();
+
+      function makeBox(num, area, status, statusColor) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 400;
+        canvas.height = 220;
+        const c = canvas.getContext("2d");
+
+        c.fillStyle = "rgba(0,0,0,0.9)";
+        c.strokeStyle = statusColor;
+        c.lineWidth = 10;
+
+        roundRect(c, 15, 15, 370, 190, 40);
+        c.fill();
+        c.stroke();
+
+        c.fillStyle = "#fff";
+        c.font = "bold 120px Tajawal";
+        c.textAlign = "center";
+        c.fillText(toArabic(num), 200, 90);
+
+        c.font = "50px Tajawal";
+        c.fillStyle = "#ccc";
+        c.fillText(toArabic(area) + " م²", 200, 150);
+
+        c.font = "bold 40px Tajawal";
+        c.fillStyle = statusColor;
+        c.fillText(status, 200, 198);
+
+        return canvas;
+      }
+
+      function roundRect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      }
+
+      function showDetails(ent) {
+        overlay.classList.add("show");
+
+        bigNum.textContent = toArabic(ent._area);
+        bigUnit.textContent = "متر مربع";
+        bigName.textContent = "قطعة رقم " + toArabic(ent._num);
+        bigStatus.textContent = ent._status;
+        bigStatus.style.color = ent._status === "مباع" ? "#ff0033" : "#00ff85";
+
+        viewer.camera.flyTo({
+          destination: ent._center,
+          duration: 1.2,
+        });
+      }
+
+      // 📌 إخفاء/إظهار البوكس حسب قرب الكاميرا
+      viewer.scene.postRender.addEventListener(() => {
+        allEntities.forEach((ent) => {
+          const dist = Cesium.Cartesian3.distance(
+            viewer.camera.position,
+            ent._center
+          );
+          ent.billboard.show = dist < 200;
+        });
+      });
+
+      const handler = new Cesium.ScreenSpaceEventHandler(viewer.canvas);
+      handler.setInputAction((click) => {
+        const p = viewer.scene.pick(click.position);
+        if (p?.id?.billboard) showDetails(p.id);
+        else overlay.classList.remove("show");
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+      searchInput.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        const q = arToEn(searchInput.value.trim());
+        const f = allEntities.find((e) => arToEn(e._num) === q);
+        if (f) showDetails(f);
+      });
+    </script>
+  </body>
+</html>
